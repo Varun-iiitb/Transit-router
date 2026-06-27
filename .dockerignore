@@ -1,0 +1,14 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+tests
+infra
+*.md
+!README.md
+data/*
+!data/.gitkeep
+!data/feed.zip

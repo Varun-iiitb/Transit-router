@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>transit-router</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+<style>
+  :root { --ink:#1b2733; --muted:#64748b; --line:#e2e8f0; --ride:#1f6feb; --walk:#fb8500; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; font:14px/1.45 system-ui, sans-serif; color:var(--ink); }
+  #app { display:flex; height:100%; }
+  #map { flex:1; }
+  #panel { width:340px; padding:16px; overflow-y:auto; border-left:1px solid var(--line); background:#fff; }
+  h1 { font-size:16px; margin:0 0 2px; }
+  .sub { color:var(--muted); margin:0 0 14px; font-size:12px; }
+  .field { margin-bottom:10px; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+  .endpoints { display:flex; gap:8px; }
+  .endpoint { flex:1; padding:8px; border:1px solid var(--line); border-radius:8px; min-height:46px; }
+  .endpoint .role { font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .endpoint.o .role { color:#15803d; } .endpoint.d .role { color:#b91c1c; }
+  .endpoint .name { font-weight:600; margin-top:2px; }
+  input, select, button { font:inherit; padding:7px 8px; border:1px solid var(--line); border-radius:8px; width:100%; background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row > * { flex:1; }
+  .check { display:flex; align-items:center; gap:6px; }
+  .check input { width:auto; }
+  button.primary { background:var(--ride); color:#fff; border-color:var(--ride); cursor:pointer; font-weight:600; }
+  button.ghost { background:#f8fafc; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { font-size:12px; color:var(--muted); min-height:16px; margin:8px 0; }
+  #result { margin-top:8px; }
+  .arrival { font-size:20px; font-weight:700; }
+  .total { color:var(--muted); font-size:13px; }
+  .badge { display:inline-block; font-size:11px; font-weight:600; padding:3px 8px; border-radius:999px; margin-top:6px; }
+  .badge.warn { background:#fef3c7; color:#92400e; }
+  .badge.ok   { background:#dcfce7; color:#166534; }
+  .badge.off  { background:#eef2f6; color:#475569; }
+  .badge.bad  { background:#fee2e2; color:#991b1b; }
+  ol.legs { list-style:none; padding:0; margin:14px 0 0; }
+  ol.legs li { padding:8px 0 8px 14px; border-left:3px solid var(--line); margin-left:4px; position:relative; }
+  ol.legs li.ride { border-color:var(--ride); }
+  ol.legs li.transfer { border-color:var(--walk); }
+  ol.legs li.wait { border-color:#cbd5e1; }
+  .leg-time { font-variant-numeric:tabular-nums; font-weight:600; }
+  .leg-desc { color:var(--muted); font-size:13px; }
+  .hint { color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+  <div id="panel">
+    <h1>transit-router</h1>
+    <p class="sub">Click two stops to set origin &amp; destination, then route.</p>
+
+    <div class="field endpoints">
+      <div class="endpoint o"><div class="role">Origin</div><div class="name" id="originName">—</div></div>
+      <div class="endpoint d"><div class="role">Destination</div><div class="name" id="destName">—</div></div>
+    </div>
+
+    <div class="field row">
+      <div>
+        <label for="date">Service date</label>
+        <input id="date" type="date" />
+      </div>
+      <div>
+        <label for="time">Departure (HH:MM)</label>
+        <input id="time" type="text" value="08:00" placeholder="08:00" />
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="algo">Algorithm</label>
+      <select id="algo"><option value="astar">A*</option><option value="dijkstra">Dijkstra</option></select>
+    </div>
+
+    <div class="field check">
+      <input id="realtime" type="checkbox" checked />
+      <label for="realtime" style="margin:0;">Use live delays</label>
+    </div>
+
+    <div class="field row">
+      <button id="go" class="primary">Find route</button>
+      <button id="clear" class="ghost">Clear</button>
+    </div>
+
+    <div id="status"></div>
+    <div id="result"></div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const API = ""; // same origin
+const stopsById = {};
+const markers = {};
+let map, stopLayer, routeLayer;
+let origin = null, destination = null;
+
+const $ = (id) => document.getElementById(id);
+const hhmm = (t) => (t || "").slice(0, 5);
+const status = (msg) => { $("status").textContent = msg || ""; };
+
+function stopStyle(role) {
+  if (role === "origin")      return { radius: 8, color: "#15803d", fillColor: "#22c55e", fillOpacity: 1, weight: 2 };
+  if (role === "destination") return { radius: 8, color: "#b91c1c", fillColor: "#ef4444", fillOpacity: 1, weight: 2 };
+  return { radius: 4, color: "#1f6feb", fillColor: "#93c5fd", fillOpacity: .9, weight: 1 };
+}
+
+function restyle() {
+  for (const id in markers) markers[id].setStyle(stopStyle("default"));
+  if (origin && markers[origin]) markers[origin].setStyle(stopStyle("origin"));
+  if (destination && markers[destination]) markers[destination].setStyle(stopStyle("destination"));
+  $("originName").textContent = origin ? (stopsById[origin].name || origin) : "—";
+  $("destName").textContent = destination ? (stopsById[destination].name || destination) : "—";
+}
+
+function selectStop(id) {
+  if (!origin) origin = id;
+  else if (!destination && id !== origin) destination = id;
+  else { origin = id; destination = null; }      // start over
+  restyle();
+}
+
+function coord(id) {
+  const s = stopsById[id];
+  return s ? [s.lat, s.lon] : null;
+}
+
+function legLabel(leg) {
+  if (leg.kind === "ride") {
+    const line = leg.route || leg.trip_id || "trip";
+    return `${hhmm(leg.departure)}–${hhmm(leg.arrival)}  ${line}: ${leg.from_stop_name} → ${leg.to_stop_name}`;
+  }
+  if (leg.kind === "transfer") return `Walk: ${leg.from_stop_name} → ${leg.to_stop_name}`;
+  return `Wait at ${leg.from_stop_name} until ${hhmm(leg.arrival)}`;
+}
+
+function drawJourney(j) {
+  routeLayer.clearLayers();
+  if (!j.found) {
+    $("result").innerHTML = `<span class="badge bad">No journey found</span>`;
+    return;
+  }
+  const bounds = [];
+  for (const leg of j.legs) {
+    if (leg.kind === "wait") continue;            // no movement
+    const a = coord(leg.from_stop), b = coord(leg.to_stop);
+    if (!a || !b) continue;
+    const style = leg.kind === "transfer"
+      ? { color: getCss("--walk"), weight: 4, dashArray: "6 8" }
+      : { color: getCss("--ride"), weight: 6 };
+    L.polyline([a, b], style).addTo(routeLayer).bindTooltip(legLabel(leg));
+    bounds.push(a, b);
+  }
+  if (bounds.length) map.fitBounds(bounds, { padding: [40, 40] });
+
+  // Live-delay indicator.
+  let badge;
+  if (j.used_realtime && j.delayed_trips > 0)
+    badge = `<span class="badge warn">● live · ${j.delayed_trips} trip(s) delayed</span>`;
+  else if (j.used_realtime)
+    badge = `<span class="badge ok">● live · on schedule</span>`;
+  else
+    badge = `<span class="badge off">scheduled</span>`;
+
+  const legsHtml = j.legs.map(leg => `
+    <li class="${leg.kind}">
+      <div class="leg-time">${hhmm(leg.departure)}${leg.kind === "ride" ? "–" + hhmm(leg.arrival) : ""}</div>
+      <div class="leg-desc">${legLabel(leg)}</div>
+    </li>`).join("");
+
+  $("result").innerHTML = `
+    <div class="arrival">Arrive ${hhmm(j.arrival_time)}</div>
+    <div class="total">${Math.round(j.total_seconds / 60)} min total</div>
+    <div>${badge}</div>
+    <ol class="legs">${legsHtml}</ol>`;
+}
+
+function getCss(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+async function findRoute() {
+  if (!origin || !destination) { status("Pick an origin and a destination on the map."); return; }
+  if (!$("date").value) { status("Pick a service date."); return; }
+  const body = {
+    origin, destination,
+    date: $("date").value,
+    departure_time: $("time").value.trim() || "08:00",
+    algorithm: $("algo").value,
+    use_realtime: $("realtime").checked,
+  };
+  status("Routing…");
+  $("go").disabled = true;
+  try {
+    const res = await fetch(API + "/route", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await res.json();
+    if (!res.ok) { status("Error: " + (j.detail || res.status)); return; }
+    status("");
+    drawJourney(j);
+  } catch (e) {
+    status("Request failed: " + e.message);
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function clearAll() {
+  origin = destination = null;
+  routeLayer.clearLayers();
+  $("result").innerHTML = "";
+  status("");
+  restyle();
+}
+
+async function init() {
+  map = L.map("map").setView([0, 0], 2);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "© OpenStreetMap contributors",
+  }).addTo(map);
+  stopLayer = L.layerGroup().addTo(map);
+  routeLayer = L.layerGroup().addTo(map);
+
+  $("date").value = new Date().toISOString().slice(0, 10);  // default: today
+  $("go").addEventListener("click", findRoute);
+  $("clear").addEventListener("click", clearAll);
+
+  try {
+    const res = await fetch(API + "/stops");
+    const data = await res.json();
+    const pts = [];
+    for (const s of data.stops) {
+      stopsById[s.id] = s;
+      const m = L.circleMarker([s.lat, s.lon], stopStyle("default")).addTo(stopLayer);
+      m.bindTooltip(`${s.name || s.id} (${s.id})`);
+      m.on("click", () => selectStop(s.id));
+      markers[s.id] = m;
+      pts.push([s.lat, s.lon]);
+    }
+    if (pts.length) map.fitBounds(pts, { padding: [40, 40] });
+    status(`${data.count} stops loaded — click two to route.`);
+  } catch (e) {
+    status("Could not load stops: " + e.message);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

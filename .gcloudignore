@@ -1,0 +1,17 @@
+# Controls what `gcloud builds submit` uploads as the build context.
+# IMPORTANT: when this file exists, gcloud uses it INSTEAD of .gitignore — which
+# is why we must explicitly keep data/feed.zip (it's git-ignored but the image
+# needs it). Without this file, the bundled feed never reaches Cloud Build.
+.git/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+*.md
+!README.md
+
+# Keep the bundled static feed; drop everything else under data/.
+data/*
+!data/feed.zip

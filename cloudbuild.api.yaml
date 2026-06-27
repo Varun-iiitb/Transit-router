@@ -1,0 +1,13 @@
+# Build the routing API image from Dockerfile.api and push to Artifact Registry.
+# Run: gcloud builds submit --config cloudbuild.api.yaml .
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - Dockerfile.api
+      - -t
+      - us-central1-docker.pkg.dev/$PROJECT_ID/transit/api:latest
+      - .
+images:
+  - us-central1-docker.pkg.dev/$PROJECT_ID/transit/api:latest

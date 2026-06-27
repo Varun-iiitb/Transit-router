@@ -1,0 +1,2 @@
+# Place GTFS static feed zips here, e.g. data/my_city.zip
+# This folder is intentionally kept in the repo; feed contents are not committed.

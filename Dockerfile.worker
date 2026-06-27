@@ -1,0 +1,19 @@
+# Realtime worker image — used for BOTH:
+#   * the poller (Cloud Run *job*, triggered every 30s by Cloud Scheduler), and
+#   * the subscriber (Cloud Run *service*, always-on streaming pull).
+# The same image is deployed twice; the command is overridden per deployment.
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install --no-cache-dir ".[gcp]"
+
+# The poller needs the static feed for delay propagation.
+COPY data/feed.zip /app/data/feed.zip
+
+# Default: run the poller once and exit (Cloud Run job semantics).
+# Override at deploy time for the subscriber:
+#   --command python --args -m,transit_router.gcp.subscriber
+CMD ["python", "-m", "transit_router.gcp.poller"]
